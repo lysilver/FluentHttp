@@ -417,7 +417,7 @@ namespace FluentHttp.SourceGenerator
 
         private static string GenerateServiceCollectionExtClassName(string? assemblyName)
         {
-            return "ServiceCollectionExtG";
+            return "FluentHttpServiceCollectionExt";
             //return string.IsNullOrWhiteSpace(assemblyName)
             //    ? "ServiceCollectionExtG"
             //    : SanitizeIdentifier(assemblyName!) + "ServiceCollectionExtG";
