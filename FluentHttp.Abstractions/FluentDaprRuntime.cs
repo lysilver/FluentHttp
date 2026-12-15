@@ -8,7 +8,7 @@ namespace FluentHttp.Abstractions
         private static readonly Lazy<FluentDaprRuntime> lazy =
             new(() => new FluentDaprRuntime());
 
-        private static Dictionary<string, Func<Dictionary<string, object>>> keys = new Dictionary<string, Func<Dictionary<string, object>>>();
+        private static Dictionary<string, Func<Dictionary<string, string>>> keys = new Dictionary<string, Func<Dictionary<string, object>>>();
 
         private FluentDaprRuntime()
         { }
@@ -21,14 +21,14 @@ namespace FluentHttp.Abstractions
             }
         }
 
-        public void AddHeader(string key, Func<Dictionary<string, object>> func)
+        public void AddHeader(string key, Func<Dictionary<string, string>> func)
         {
             keys.Add(key, func);
         }
 
-        public Func<Dictionary<string, object>>? GetHeader(string key)
+        public Func<Dictionary<string, string>>? GetHeader(string key)
         {
-            keys.TryGetValue(key, out Func<Dictionary<string, object>>? header);
+            keys.TryGetValue(key, out Func<Dictionary<string, string>>? header);
             return header;
         }
     }
