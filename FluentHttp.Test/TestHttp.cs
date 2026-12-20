@@ -1,4 +1,5 @@
 using FluentHttp.Ext;
+using FluentHttp.Ext.LoadBalancing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using System;

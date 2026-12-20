@@ -2,6 +2,6 @@
 {
     public interface IChooseUrl
     {
-        string? GetUrl(ClusterConfig clusterConfig);
+        string? GetUrl(string appId, ClusterConfig cluster);
     }
 }

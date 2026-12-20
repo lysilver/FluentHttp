@@ -4,16 +4,17 @@ namespace FluentHttp.Ext
 {
     public sealed class DefaultServiceDiscovery : IServiceDiscovery
     {
-        private readonly Dictionary<string, ClusterConfig> _configs;
+        private readonly IOptionsMonitor<Dictionary<string, ClusterConfig>> _options;
 
-        public DefaultServiceDiscovery(IOptions<Dictionary<string, ClusterConfig>> options)
+        public DefaultServiceDiscovery(IOptionsMonitor<Dictionary<string, ClusterConfig>> options)
         {
-            _configs = options.Value;
+            _options = options;
         }
 
         public ValueTask<Dictionary<string, ClusterConfig>> GetUrls()
         {
-            return ValueTask.FromResult(_configs);
+            // CurrentValue 支持配置文件变更后的热刷新；返回的是配置字典本身，调用方应只读。
+            return ValueTask.FromResult(_options.CurrentValue);
         }
     }
 }

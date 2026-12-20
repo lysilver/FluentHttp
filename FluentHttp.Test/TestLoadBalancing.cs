@@ -5,6 +5,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -141,6 +142,56 @@ namespace FluentHttp.Test
                     }, TestContext.Current.CancellationToken));
             }
             await Task.WhenAll([.. tasks]);
+        }
+
+        [Fact]
+        public void TestDefaultChooseUrlUsesPassedAppId()
+        {
+            // ClusterConfig.AppId 未赋值（配置字典的 key 才是 appId）时，
+            // RoundRobin 应使用传入的 appId 计次而不是崩溃。
+            var chooseUrl = new DefaultChooseUrl([new RoundRobinLoadBalancingPolicy()]);
+            var cluster = new ClusterConfig
+            {
+                LoadBalancingPolicy = LoadBalancingPolicies.RoundRobin,
+                Destinations =
+                [
+                    new ServiceInfo { BaseUrl = "http://localhost:9000", Weight = 1 },
+                    new ServiceInfo { BaseUrl = "http://localhost:9002", Weight = 1 },
+                ]
+            };
+
+            var urls = new List<string?>();
+            for (var i = 0; i < 4; i++)
+            {
+                urls.Add(chooseUrl.GetUrl("order", cluster));
+            }
+
+            Assert.Equal(
+                ["http://localhost:9000", "http://localhost:9002", "http://localhost:9000", "http://localhost:9002"],
+                urls);
+        }
+
+        [Fact]
+        public async Task TestGetUrlAbsoluteUrlPassThrough()
+        {
+            var adapter = new HttpClientAdapter(null, null, null);
+            var url = await adapter.GetUrl("order", "http://example.com/api/v1/order/all");
+            Assert.Equal("http://example.com/api/v1/order/all", url);
+        }
+
+        [Fact]
+        public async Task TestAddHttpAdapterWithoutDependencies()
+        {
+            var services = new ServiceCollection();
+            services.AddHttpAdapter();
+            using var provider = services.BuildServiceProvider();
+
+            var adapter = provider.GetRequiredService<IHttpClientAdapter>();
+
+            using var request = new HttpRequestMessage();
+            await adapter.ConfigureRequest("order", request);
+            Assert.Null(adapter.GetJsonSerializerOptions("order"));
+            Assert.Equal("api/v1/order/all", await adapter.GetUrl("order", "api/v1/order/all"));
         }
     }
 }

@@ -59,26 +59,6 @@ namespace FluentHttp.Ext
         }
 
         /// <summary>
-        /// HEAD 请求，返回响应内容（不包含实体体，适合探测资源是否存在、获取响应头等）。
-        /// </summary>
-        public static async Task<TResponse?> HttpHead<TResponse>(this HttpClient client,
-            IHttpClientAdapter clientAdapter, string appId, string url, CancellationToken cancellationToken = default)
-        {
-            var options = clientAdapter.GetJsonSerializerOptions(appId);
-            using var response = await client.HttpResponseMessageAsync<object>(
-               clientAdapter,
-               appId,
-               url,
-               HttpMethod.Head,
-               options: options,
-               cancellationToken: cancellationToken).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            return await response.Content.ReadFromJsonAsync<TResponse>(
-                options,
-                cancellationToken).ConfigureAwait(false);
-        }
-
-        /// <summary>
         /// GET 请求，返回响应流（ResponseHeadersRead），适合大文件、SSE 等流式场景。
         /// 返回的 Stream 由调用方 Dispose，Dispose 时会同时释放 HttpResponseMessage。
         /// </summary>
@@ -426,91 +406,129 @@ namespace FluentHttp.Ext
             return await res.Content.ReadFromJsonAsync<TResponse>(options, cancellationToken).ConfigureAwait(false);
         }
 
-        public static async Task DownloadRangeChunkAsync<TRequest>(this HttpClient client,
+        public static Task DownloadRangeChunkAsync<TRequest>(this HttpClient client,
             IHttpClientAdapter clientAdapter, string appId, string url, TRequest data, string method,
-            long fileSize, string fileName)
+            long fileSize, string fileName, CancellationToken cancellationToken = default)
         {
-            ArgumentNullException.ThrowIfNull(client, nameof(client));
-            url = await clientAdapter.GetUrl(appId, url);
-            var options = clientAdapter.GetJsonSerializerOptions(appId);
-
-            var bufferSize = 1024 * 1024;
-            var tasks = new Task[(int)Math.Ceiling((double)fileSize / bufferSize)];
-            for (var i = 0; i < tasks.Length; i++)
-            {
-                var rangeStart = i * bufferSize;
-                var rangeEnd = Math.Min(rangeStart + bufferSize - 1, fileSize - 1);
-                tasks[i] = DownloadChunkAsync(client, clientAdapter, appId, url, data, method, rangeStart, rangeEnd, fileName, options);
-            }
-            await Task.WhenAll(tasks);
+            return DownloadFileChunkedAsync(client, clientAdapter, appId, url, data, method,
+                fileSize, fileName, maxConcurrent: 8, cancellationToken);
         }
 
         /// <summary>
         /// 以有界并发下载：同时最多 maxConcurrent 个分块任务并发，
         /// 某个分块下载完成后立即继续下一个，直到所有分块完成。
+        /// 任一分块失败时取消其余分块、删除残缺文件并向上抛出原始异常。
         /// </summary>
         /// <param name="maxConcurrent">同时并发的最大下载任务数，默认 8</param>
-        public static async Task DownloadFileAsync<TRequest>(this HttpClient client,
+        public static Task DownloadFileAsync<TRequest>(this HttpClient client,
             IHttpClientAdapter clientAdapter, string appId, string url, TRequest data, string method,
-            long fileSize, string fileName, int maxConcurrent = 8)
+            long fileSize, string fileName, int maxConcurrent = 8, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(client, nameof(client));
             ArgumentOutOfRangeException.ThrowIfNegative(fileSize);
             ArgumentOutOfRangeException.ThrowIfLessThan(maxConcurrent, 1);
 
+            return DownloadFileChunkedAsync(client, clientAdapter, appId, url, data, method,
+                fileSize, fileName, maxConcurrent, cancellationToken);
+        }
+
+        private static async Task DownloadFileChunkedAsync<TRequest>(HttpClient client,
+            IHttpClientAdapter clientAdapter, string appId, string url, TRequest data, string method,
+            long fileSize, string fileName, int maxConcurrent, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(client, nameof(client));
+            ArgumentNullException.ThrowIfNull(clientAdapter, nameof(clientAdapter));
+
             url = await clientAdapter.GetUrl(appId, url).ConfigureAwait(false);
             var options = clientAdapter.GetJsonSerializerOptions(appId);
 
-            var bufferSize = 1024 * 1024;
-            var chunkCount = (int)Math.Ceiling((double)fileSize / bufferSize);
-            var inFlight = new HashSet<Task>();
-            var index = 0;
-
-            while (index < chunkCount || inFlight.Count > 0)
+            // 预创建并定长目标文件（含截断旧文件、fileSize==0 时建空文件），各分块按偏移写入。
+            using (var fs = new FileStream(fileName, FileMode.Create, FileAccess.Write, FileShare.None, 4096, useAsync: true))
             {
-                while (index < chunkCount && inFlight.Count < maxConcurrent)
+                fs.SetLength(fileSize);
+            }
+
+            const int bufferSize = 1024 * 1024;
+            var chunkCount = fileSize == 0 ? 0L : (fileSize + bufferSize - 1) / bufferSize;
+            var inFlight = new HashSet<Task>();
+            var index = 0L;
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var token = linkedCts.Token;
+
+            try
+            {
+                while (index < chunkCount || inFlight.Count > 0)
                 {
-                    var rangeStart = (long)index * bufferSize;
-                    var rangeEnd = Math.Min(rangeStart + bufferSize - 1, fileSize - 1);
-                    inFlight.Add(DownloadChunkAsync(client, clientAdapter, appId, url, data, method, rangeStart, rangeEnd, fileName, options));
-                    index++;
+                    token.ThrowIfCancellationRequested();
+                    while (index < chunkCount && inFlight.Count < maxConcurrent)
+                    {
+                        var rangeStart = index * bufferSize;
+                        var rangeEnd = Math.Min(rangeStart + bufferSize - 1, fileSize - 1);
+                        inFlight.Add(DownloadChunkAsync(client, clientAdapter, appId, url, data, method, rangeStart, rangeEnd, fileName, options, token));
+                        index++;
+                    }
+                    if (inFlight.Count == 0)
+                    {
+                        break;
+                    }
+                    var completed = await Task.WhenAny(inFlight).ConfigureAwait(false);
+                    inFlight.Remove(completed);
+                    await completed.ConfigureAwait(false);
                 }
-                if (inFlight.Count == 0)
+            }
+            catch
+            {
+                linkedCts.Cancel();
+                foreach (var pending in inFlight)
                 {
-                    break;
+                    try { await pending.ConfigureAwait(false); }
+                    catch { /* 已取消/失败的剩余分块：吞掉次生异常，保留原始异常 */ }
                 }
-                var completed = await Task.WhenAny(inFlight).ConfigureAwait(false);
-                inFlight.Remove(completed);
-                await completed.ConfigureAwait(false);
+                try { File.Delete(fileName); }
+                catch { /* 删除残文件失败不掩盖原始异常 */ }
+                throw;
             }
         }
 
         private static async Task DownloadChunkAsync<TRequest>(HttpClient httpClient,
             IHttpClientAdapter clientAdapter, string appId, string url, TRequest data, string method,
-            long rangeStart, long rangeEnd, string fileName, JsonSerializerOptions? options = null)
+            long rangeStart, long rangeEnd, string fileName, JsonSerializerOptions? options = null,
+            CancellationToken cancellationToken = default)
         {
             using HttpRequestMessage httpRequest = new()
             {
                 RequestUri = new Uri(url),
                 Method = new HttpMethod(method)
             };
-            switch (method)
+            if (string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
             {
-                case "POST":
-                    httpRequest.Content = JsonContent.Create(data, options: options);
-                    break;
-
-                default:
-                    break;
+                httpRequest.Content = JsonContent.Create(data, options: options);
             }
             await clientAdapter.ConfigureRequest(appId, httpRequest).ConfigureAwait(false);
             httpRequest.Headers.Range = new RangeHeaderValue(rangeStart, rangeEnd);
-            using var response = await httpClient.SendAsync(httpRequest);
-            response.EnsureSuccessStatusCode();
-            using var stream = await response.Content.ReadAsStreamAsync();
-            using var fileStream = new FileStream(fileName, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Write);
+            using var response = await httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode != System.Net.HttpStatusCode.PartialContent)
+            {
+                throw new HttpRequestException(
+                    $"Expected 206 PartialContent for range {rangeStart}-{rangeEnd}, got {(int)response.StatusCode} {response.StatusCode}. The server may have ignored the Range header.",
+                    null, response.StatusCode);
+            }
+            var expectedLength = rangeEnd - rangeStart + 1;
+            if (response.Content.Headers.ContentLength is long contentLength && contentLength != expectedLength)
+            {
+                throw new HttpRequestException(
+                    $"Partial content length mismatch for range {rangeStart}-{rangeEnd}: expected {expectedLength}, got {contentLength}.",
+                    null, response.StatusCode);
+            }
+            using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var fileStream = new FileStream(fileName, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Write, 4096, useAsync: true);
             fileStream.Seek(rangeStart, SeekOrigin.Begin);
-            await stream.CopyToAsync(fileStream);
+            await stream.CopyToAsync(fileStream, cancellationToken).ConfigureAwait(false);
+            if (fileStream.Position - rangeStart != expectedLength)
+            {
+                throw new IOException(
+                    $"Downloaded chunk length mismatch for range {rangeStart}-{rangeEnd}: expected {expectedLength}, got {fileStream.Position - rangeStart}.");
+            }
         }
 
         public static async Task<HttpResponseMessage> HttpResponseMessageAsync<TRequest>(

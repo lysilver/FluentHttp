@@ -11,10 +11,10 @@
             _policiesDict = _policies.ToDictionaryByUniqueId(x => x.Name) ?? throw new ArgumentNullException(nameof(policies));
         }
 
-        public string? GetUrl(ClusterConfig clusterConfig)
+        public string? GetUrl(string appId, ClusterConfig cluster)
         {
-            var policy = _policiesDict.GetRequiredServiceById(clusterConfig.LoadBalancingPolicy);
-            var service = policy.PickDestination(clusterConfig.AppId, clusterConfig.Destinations);
+            var policy = _policiesDict.GetRequiredServiceById(cluster.LoadBalancingPolicy);
+            var service = policy.PickDestination(appId, cluster.Destinations);
             return service?.BaseUrl;
         }
     }

@@ -21,16 +21,21 @@ namespace FluentHttp.Ext
 
         public static IServiceCollection AddLoadBalancing(this IServiceCollection services)
         {
-            services.AddSingleton<ILoadBalancingPolicy, RandomLoadBalancingPolicy>();
-            services.AddSingleton<ILoadBalancingPolicy, RoundRobinLoadBalancingPolicy>();
-            services.AddSingleton<ILoadBalancingPolicy, WeightedRandomLoadBalancingPolicy>();
-            services.AddSingleton<IChooseUrl, DefaultChooseUrl>();
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<ILoadBalancingPolicy, RandomLoadBalancingPolicy>());
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<ILoadBalancingPolicy, RoundRobinLoadBalancingPolicy>());
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<ILoadBalancingPolicy, WeightedRandomLoadBalancingPolicy>());
+            services.TryAddSingleton<IChooseUrl, DefaultChooseUrl>();
             return services;
         }
 
         public static IServiceCollection AddHttpAdapter(this IServiceCollection services)
         {
-            services.TryAddSingleton<IHttpClientAdapter, HttpClientAdapter>();
+            // 工厂式注册：GetService 取不到依赖时返回 null（适配器内部有兜底），
+            // 只注册适配器、其余服务未注册时也能成功激活（退化为不设请求头/无负载均衡）。
+            services.TryAddSingleton<IHttpClientAdapter>(sp => new HttpClientAdapter(
+                sp.GetService<IContext>(),
+                sp.GetService<IChooseUrl>(),
+                sp.GetService<IServiceDiscovery>()));
             return services;
         }
 
