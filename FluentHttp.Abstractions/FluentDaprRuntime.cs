@@ -8,7 +8,7 @@ namespace FluentHttp.Abstractions
         private static readonly Lazy<FluentDaprRuntime> lazy =
             new(() => new FluentDaprRuntime());
 
-        private static Dictionary<string, Func<Dictionary<string, string>>> keys = new Dictionary<string, Func<Dictionary<string, object>>>();
+        private static Dictionary<string, Func<Dictionary<string, string>>> keys = new Dictionary<string, Func<Dictionary<string, string>>>();
 
         private FluentDaprRuntime()
         { }

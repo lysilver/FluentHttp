@@ -112,7 +112,7 @@ namespace FluentHttp.SourceGenerator.Test
             var result = harness.Run();
             var code = string.Join(Environment.NewLine, result.GeneratedTrees.Select(static t => t.GetText().ToString()));
 
-            Assert.Contains("public partial class OrderConsumer : IOrderConsumer", code);
+            Assert.Contains("public partial class OrderConsumer : FluentHttp.Test.IOrderConsumer", code);
             Assert.Contains("var client = _clientFactory.CreateClient(\"OrderClient\");", code);
             Assert.Contains("client.HttpGet<IEnumerable<Order>>(_clientAdapter, \"order\", \"api/v1/order/all\")", code);
             Assert.Contains("public async ValueTask<IEnumerable<Order>> GetOrdersAsync()", code);
@@ -130,7 +130,7 @@ namespace FluentHttp.SourceGenerator.Test
             Assert.Contains("client.HttpGetStream(_clientAdapter, \"order\", \"api/v1/order/all\")", code);
             Assert.Contains("Task<Stream> CreateOrderStream(Order order)", code);
             Assert.Contains("client.HttpPostStream<Order>(_clientAdapter, \"order\", \"api/v1/order\", order)", code);
-            Assert.Contains("Task<IEnumerable<Order>> GetOrdersWithToken(CancellationToken cancellationToken)", code);
+            Assert.Contains("Task<IEnumerable<Order>> GetOrdersWithToken(CancellationToken cancellationToken = default)", code);
             Assert.Contains("client.HttpGet<IEnumerable<Order>>(_clientAdapter, \"order\", \"api/v1/order/all\", cancellationToken: cancellationToken)", code);
             Assert.Contains("using var res = await client.HttpResponseMessageAsync<object>(_clientAdapter, \"order\", \"api/v1/order/all\", HttpMethod.Get, null, cancellationToken: cancellationToken);", code);
             Assert.Contains("return await res.Content.ReadAsStringAsync(cancellationToken);", code);
@@ -169,10 +169,45 @@ namespace FluentHttp.SourceGenerator.Test
 
             // HttpResponseMessage 返回类型：走 HttpResponseMessageAsync + HttpMethod.Head
             Assert.Contains("client.HttpResponseMessageAsync<object>(_clientAdapter, \"order\", $\"api/v1/order/head/{id}\", HttpMethod.Head, null)", code);
-            // Order 返回类型：走 HttpHead<Order>
-            Assert.Contains("client.HttpHead<Order>(_clientAdapter, \"order\", $\"api/v1/order/head/{id}\")", code);
-            // 不应把 HttpResponseMessage 返回类型错误地生成为 HttpHead<HttpResponseMessage>
-            Assert.DoesNotContain("HttpHead<HttpResponseMessage>", code);
+            // 非 HttpResponseMessage 返回类型：HEAD 无响应体，生成明确的 NotSupportedException，不再生成 HttpHead<T>
+            Assert.Contains("Task.FromException<Order>(new NotSupportedException(\"HttpHead is only supported when returning HttpResponseMessage.\"))", code);
+            Assert.DoesNotContain("HttpHead<", code);
+        }
+
+        [Fact]
+        public void TestSignatureModifiersAndMissingAttribute()
+        {
+            string source = """
+                using FluentHttp.Abstractions;
+                using System.Collections.Generic;
+                using System.Threading.Tasks;
+
+                namespace FluentHttp.Test;
+
+                [FluentHttp(AppId = "order", Url = "api/v1/order")]
+                public interface IOrderConsumer
+                {
+                    [HttpGet(AppId = "order", Url = "/api/v1/order/search")]
+                    Task<Order> Search(ref int id, params string[] tags);
+
+                    [HttpGet(AppId = "order", Url = "/api/v1/order/echo")]
+                    Task<T> Echo<T>(T value);
+
+                    Task<Order> WithoutAttribute();
+                }
+                """;
+            var harness = new SourceGeneratorTestHarness(source)
+                .AddGenerator<HttpIncrementalGenerator>()
+                .AddReferenceType(typeof(FluentHttpAttribute));
+            var result = harness.Run();
+            var code = string.Join(Environment.NewLine, result.GeneratedTrees.Select(static t => t.GetText().ToString()));
+
+            // 签名修饰符（ref/params）与泛型方法参数应原样保留在实现签名上
+            Assert.Contains("Task<Order> Search(ref int id, params string[] tags)", code);
+            Assert.Contains("Task<T> Echo<T>(T value)", code);
+            Assert.DoesNotContain("WithoutAttribute", code);
+            // 无 HTTP 特性的方法应报告 FH001 诊断，而不是静默跳过
+            Assert.Contains(result.Diagnostics, d => d.Id == "FH001");
         }
     }
 }
