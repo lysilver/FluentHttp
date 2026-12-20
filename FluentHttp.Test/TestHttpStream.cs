@@ -42,6 +42,29 @@ namespace FluentHttp.Test
             }
         }
 
+        private sealed class ThrowingStreamContent : HttpContent
+        {
+            public bool Disposed { get; private set; }
+
+            protected override Task<Stream> CreateContentReadStreamAsync(CancellationToken cancellationToken)
+                => Task.FromException<Stream>(new IOException("boom"));
+
+            protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+                => Task.FromException(new IOException("boom"));
+
+            protected override bool TryComputeLength(out long length)
+            {
+                length = 0;
+                return false;
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                Disposed = true;
+                base.Dispose(disposing);
+            }
+        }
+
         private sealed class StubHandler : HttpMessageHandler
         {
             private readonly Func<HttpResponseMessage> _factory;
@@ -94,6 +117,37 @@ namespace FluentHttp.Test
             stream.Dispose();
 
             Assert.True(content.Disposed, "HttpPostStream 的 Stream.Dispose 必须释放 response");
+        }
+
+        [Fact]
+        public async Task TestStreamReadFailureDisposesResponse()
+        {
+            var content = new ThrowingStreamContent();
+            var handler = new StubHandler(() => new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+            using var client = new HttpClient(handler);
+            var adapter = new StubAdapter();
+
+            await Assert.ThrowsAsync<IOException>(() =>
+                client.HttpGetStream(adapter, "order", "api/v1/order/all", TestContext.Current.CancellationToken));
+
+            Assert.True(content.Disposed, "取流失败时 response 未被释放，连接会泄漏");
+        }
+
+        [Fact]
+        public async Task TestStreamDisposeAsyncReleasesResponseOnce()
+        {
+            var content = new TrackingContent("{\"id\":3}");
+            var handler = new StubHandler(() => new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
+            using var client = new HttpClient(handler);
+            var adapter = new StubAdapter();
+
+            var stream = await client.HttpGetStream(adapter, "order", "api/v1/order/all", TestContext.Current.CancellationToken);
+            await stream.DisposeAsync();
+            Assert.True(content.Disposed, "DisposeAsync 必须释放 response");
+
+            // 重复释放应幂等，不抛异常
+            await stream.DisposeAsync();
+            stream.Dispose();
         }
     }
 }

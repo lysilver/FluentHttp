@@ -13,7 +13,7 @@
 
             // 排除Weight 为非正值
             ServiceInfo? lastValid = null;
-            int totalWeight = 0;
+            long totalWeight = 0;
             foreach (var service in services)
             {
                 if (service.Weight > 0)

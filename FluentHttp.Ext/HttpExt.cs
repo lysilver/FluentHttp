@@ -100,15 +100,15 @@ namespace FluentHttp.Ext
             try
             {
                 response.EnsureSuccessStatusCode();
+                var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                return new ResponseStream(stream, response);
             }
             catch
             {
+                // 状态码失败或取流失败/取消时都必须释放响应，否则连接无法归还连接池。
                 response.Dispose();
                 throw;
             }
-
-            var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            return new ResponseStream(stream, response);
         }
 
         /// <summary>
@@ -118,6 +118,7 @@ namespace FluentHttp.Ext
         {
             private readonly Stream _inner;
             private readonly HttpResponseMessage _response;
+            private int _disposed;
 
             public ResponseStream(Stream inner, HttpResponseMessage response)
             {
@@ -155,20 +156,45 @@ namespace FluentHttp.Ext
 
             protected override void Dispose(bool disposing)
             {
-                if (disposing)
+                if (Interlocked.Exchange(ref _disposed, 1) != 0)
                 {
-                    _inner.Dispose();
-                    _response.Dispose();
+                    base.Dispose(disposing);
+                    return;
                 }
-                base.Dispose(disposing);
+                try
+                {
+                    if (disposing)
+                    {
+                        _inner.Dispose();
+                    }
+                }
+                finally
+                {
+                    if (disposing)
+                    {
+                        _response.Dispose();
+                    }
+                    base.Dispose(disposing);
+                }
             }
 
             public override async ValueTask DisposeAsync()
             {
-                await _inner.DisposeAsync().ConfigureAwait(false);
-                _response.Dispose();
-                GC.SuppressFinalize(this);
-                await base.DisposeAsync().ConfigureAwait(false);
+                if (Interlocked.Exchange(ref _disposed, 1) != 0)
+                {
+                    return;
+                }
+                try
+                {
+                    await _inner.DisposeAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    _response.Dispose();
+                    GC.SuppressFinalize(this);
+                    // 基类 DisposeAsync 会再走 Dispose(true)，上面的标志保证内层只释放一次。
+                    await base.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
 

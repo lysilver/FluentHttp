@@ -1,4 +1,4 @@
-﻿using FluentHttp.Abstractions;
+using FluentHttp.Abstractions;
 using Xunit;
 
 namespace FluentHttp.SourceGenerator.Test
@@ -172,6 +172,54 @@ namespace FluentHttp.SourceGenerator.Test
             // 非 HttpResponseMessage 返回类型：HEAD 无响应体，生成明确的 NotSupportedException，不再生成 HttpHead<T>
             Assert.Contains("Task.FromException<Order>(new NotSupportedException(\"HttpHead is only supported when returning HttpResponseMessage.\"))", code);
             Assert.DoesNotContain("HttpHead<", code);
+        }
+
+        [Fact]
+        public void TestHttpHeadFullyQualifiedAndAliasReturn()
+        {
+            string source = """
+                using FluentHttp.Abstractions;
+                using System.IO;
+                using System.Net.Http;
+                using System.Threading.Tasks;
+                using HttpResp = System.Net.Http.HttpResponseMessage;
+
+                namespace FluentHttp.Test;
+
+                [FluentHttp(AppId = "order", Url = "api/v1/order")]
+                public interface IOrderConsumer
+                {
+                    [HttpHead(AppId = "order", Url = "/api/v1/order/head/{id}")]
+                    Task<System.Net.Http.HttpResponseMessage> HeadFullyQualified([PathVariable] int id);
+
+                    [HttpHead(AppId = "order", Url = "/api/v1/order/head/{id}")]
+                    Task<HttpResp> HeadAliased([PathVariable] int id);
+
+                    [HttpHead(AppId = "order", Url = "/api/v1/order/head/{id}")]
+                    Task HeadVoid([PathVariable] int id);
+
+                    [HttpGet(AppId = "order", Url = "all", HttpReturnType = HttpReturnType.String)]
+                    Task GetStringVoid();
+
+                    [HttpGet(AppId = "order", Url = "all", HttpReturnType = HttpReturnType.Stream)]
+                    Task GetStreamVoid();
+                }
+                """;
+            var harness = new SourceGeneratorTestHarness(source)
+                .AddGenerator<HttpIncrementalGenerator>()
+                .AddReferenceType(typeof(FluentHttpAttribute));
+            var result = harness.Run();
+            var code = string.Join(Environment.NewLine, result.GeneratedTrees.Select(static t => t.GetText().ToString()));
+
+            // 完全限定名与别名都应识别为 HttpResponseMessage，走正常的 HEAD 请求而不是 NotSupportedException
+            Assert.Contains("client.HttpResponseMessageAsync<object>(_clientAdapter, \"order\", $\"api/v1/order/head/{id}\", HttpMethod.Head, null)", code);
+            Assert.Equal(2, code.Split("HttpMethod.Head, null").Length - 1);
+            Assert.Contains("throw new NotSupportedException(\"HttpHead is only supported when returning HttpResponseMessage.\");", code);
+            // 非泛型 Task + String/Stream：不能生成 return string/Stream，改为明确抛错
+            Assert.Contains("throw new NotSupportedException(\"HttpReturnType.String requires a generic Task<T>/ValueTask<T> return type.\");", code);
+            Assert.Contains("throw new NotSupportedException(\"HttpReturnType.Stream requires a generic Task<T>/ValueTask<T> return type.\");", code);
+            Assert.DoesNotContain("return await res.Content.ReadAsStringAsync(", code);
+            Assert.DoesNotContain("client.HttpGetStream(", code);
         }
 
         [Fact]

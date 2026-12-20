@@ -228,7 +228,10 @@ namespace FluentHttp.SourceGenerator
             var bodyParam = parameters.FirstOrDefault(p => !p.IsPath && !p.IsCancellationToken);
             var httpMethodName = GetHttpMethodName(methodAttribute?.AttributeClass?.ToString());
             var returnArg = GetReturnTypeArgument(methodSyntax);
-            var isVoidTask = methodSyntax.ReturnType is not GenericNameSyntax;
+            // 基于符号判断：完全限定名/别名的 HttpResponseMessage、以及非泛型 Task/ValueTask 都能正确识别，
+            // 不再比较语法文本（Task<System.Net.Http.HttpResponseMessage>、Task<R> 都会被误判）。
+            var isVoidTask = IsVoidTaskLike(method);
+            var returnsHttpResponseMessage = ReturnsHttpResponseMessage(method);
             var signature = string.Join(", ", parameters.Select(p =>
                 $"{p.ScopedPrefix}{p.RefPrefix}{(p.IsParams ? "params " : string.Empty)}{p.Type} {p.Name}" +
                 (p.DefaultText is not null ? $" = {p.DefaultText}" : string.Empty)));
@@ -259,7 +262,12 @@ namespace FluentHttp.SourceGenerator
             {
                 b.WithLine($"var client = {createClientCall};");
 
-                if (IsStringReturn(httpReturnType))
+                if (IsStringReturn(httpReturnType) && isVoidTask)
+                {
+                    // 非泛型 Task/ValueTask 没有返回值，生成 return string 会编译失败，改为明确抛错。
+                    b.WithLine(ThrowNotSupported(returnArg, isVoidTask, "HttpReturnType.String requires a generic Task<T>/ValueTask<T> return type."));
+                }
+                else if (IsStringReturn(httpReturnType))
                 {
                     var httpMethodLiteral = GetHttpMethodLiteral(httpMethodName);
                     var bodyArg = bodyParam?.Name ?? "null";
@@ -267,6 +275,11 @@ namespace FluentHttp.SourceGenerator
                     b.WithLine($"using var res = await client.HttpResponseMessageAsync<object>(_clientAdapter, {appIdExpr}, {urlArg}, {httpMethodLiteral}, {bodyArg}{cancellationTokenArg});")
                      .WithLine("res.EnsureSuccessStatusCode();")
                      .WithLine($"return await res.Content.ReadAsStringAsync({readAsStringArg});");
+                }
+                else if (isStreamReturn && isVoidTask)
+                {
+                    // 同上：非泛型 Task/ValueTask 不能 return Stream。
+                    b.WithLine(ThrowNotSupported(returnArg, isVoidTask, "HttpReturnType.Stream requires a generic Task<T>/ValueTask<T> return type."));
                 }
                 else if (isStreamReturn)
                 {
@@ -281,7 +294,7 @@ namespace FluentHttp.SourceGenerator
                         b.WithLine("return res!;");
                     }
                 }
-                else if (httpMethodName == "HEAD" && returnArg != "HttpResponseMessage")
+                else if (httpMethodName == "HEAD" && !returnsHttpResponseMessage)
                 {
                     // HEAD 无响应体，反序列化为任意 T 都没有意义，只支持返回 HttpResponseMessage。
                     b.WithLine(ThrowNotSupported(returnArg, isVoidTask, "HttpHead is only supported when returning HttpResponseMessage."));
@@ -428,6 +441,44 @@ namespace FluentHttp.SourceGenerator
             var obj = bodyParam?.Name ?? "null";
             var method = GetHttpMethodNameText(httpMethodValue);
             return $"var res = await client.HttpResponseMessageAsync<{type}>(_clientAdapter, {appIdExpr}, {urlArg}, HttpMethod.{method}, {obj}{cancellationTokenArg});";
+        }
+
+        private static bool IsTaskLike(INamedTypeSymbol type)
+        {
+            return (type.Name == "Task" || type.Name == "ValueTask")
+                && type.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks";
+        }
+
+        private static ITypeSymbol? GetTaskResultType(IMethodSymbol method)
+        {
+            if (method.ReturnType is INamedTypeSymbol named && IsTaskLike(named) && named.TypeArguments.Length == 1)
+            {
+                return named.TypeArguments[0];
+            }
+            return null;
+        }
+
+        private static bool IsVoidTaskLike(IMethodSymbol method)
+        {
+            if (method.ReturnType.SpecialType == SpecialType.System_Void)
+            {
+                return true;
+            }
+            return method.ReturnType is INamedTypeSymbol named
+                && IsTaskLike(named)
+                && named.TypeArguments.Length == 0;
+        }
+
+        private static bool ReturnsHttpResponseMessage(IMethodSymbol method)
+        {
+            var result = GetTaskResultType(method);
+            if (result is null)
+            {
+                return false;
+            }
+            // 符号已解析别名，完全限定显示名与引用写法无关。
+            return result.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)
+                == "global::System.Net.Http.HttpResponseMessage";
         }
 
         private static string GetReturnTypeArgument(MethodDeclarationSyntax methodSyntax)
